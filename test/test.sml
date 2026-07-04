@@ -13,6 +13,24 @@ fun evalsTo (src, expected) =
 fun raisesError src =
     (ignore (L.run src); false) handle L.LispError _ => true
 
+(* A malformed numeric-looking token must reach the reader's documented
+   fallback (read as a symbol) without raising a partial-op exception such as
+   Subscript (too-short token in String.extract) or Option (valOf on a failed
+   IntInf.fromString). LispError is a legitimate reader outcome and is allowed;
+   Subscript/Option are the bug we are guarding against. *)
+fun readsWithoutPartialRaise src =
+    (ignore (L.read src); true)
+    handle Subscript => false
+         | Option => false
+         | L.LispError _ => true
+
+(* read a token and return its printed form, surfacing Subscript/Option as a
+   distinguishable string so the assertion can pin down the documented result *)
+fun readPrints src =
+    L.print (L.read src)
+    handle Subscript => "<<Subscript>>"
+         | Option => "<<Option>>"
+
 fun run () =
   let
     (* reader / printer round-trips *)
@@ -114,6 +132,36 @@ fun run () =
     val () = check "empty program -> empty string" (L.run "   " = "")
     val () = check "comments are ignored"
                    (evalsTo ("; a comment\n(+ 1 2) ; trailing\n", "3"))
+
+    (* robustness: malformed numeric-looking tokens must NOT crash the reader
+       with Subscript/Option; they fall back to the documented result (a symbol) *)
+    val () = check "read lone '-' does not raise Subscript/Option"
+                   (readsWithoutPartialRaise "-")
+    val () = check "read lone '+' does not raise Subscript/Option"
+                   (readsWithoutPartialRaise "+")
+    val () = check "read '-' falls back to symbol" (readPrints "-" = "-")
+    val () = check "read '+' falls back to symbol" (readPrints "+" = "+")
+    val () = check "read '-a' falls back to symbol" (readPrints "-a" = "-a")
+    val () = check "read '-12x' falls back to symbol" (readPrints "-12x" = "-12x")
+    val () = check "read '+5' falls back to symbol" (readPrints "+5" = "+5")
+    val () = check "read '5x' falls back to symbol" (readPrints "5x" = "5x")
+    (* valid negatives still read as integers (behavior unchanged) *)
+    val () = check "read '-123' still reads as integer" (readPrints "-123" = "~123")
+
+    (* arbitrary precision: a 40-digit literal reads losslessly as the exact
+       IntInf value (locks in unbounded integers; must never overflow) *)
+    val bigStr = "1234567890123456789012345678901234567890"
+    val negBigStr = "-1234567890123456789012345678901234567890"
+    val () = check "read 40-digit int is lossless"
+                   (readPrints bigStr = bigStr)
+    val () = check "read 40-digit int equals exact IntInf"
+                   (case L.read bigStr of
+                        L.Int n => n = valOf (IntInf.fromString bigStr)
+                      | _ => false)
+    val () = check "read negative 40-digit int is lossless"
+                   (readPrints negBigStr = "~" ^ bigStr)
+    val () = check "eval 40-digit int round-trips"
+                   (evalsTo (bigStr, bigStr))
   in
     Harness.run ()
   end

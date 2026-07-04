@@ -20,6 +20,9 @@ run in constant stack space, so they don't overflow).
 - Proper tail calls: `if`, `cond`, `begin`, `and`, `or`, and lambda bodies all
   evaluate their tail sub-expression in constant stack.
 - `;` line comments and `"..."` string literals with escapes.
+- Robust reader: malformed numeric-looking tokens (e.g. a lone `-` or `+`,
+  `-a`, `5x`) fall back to symbols rather than raising; numeric conversion is
+  total (no unchecked `valOf`/`String.extract` on the parse path).
 
 ## Portability
 

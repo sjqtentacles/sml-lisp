@@ -31,7 +31,10 @@ sig
   exception LispError of string
 
   (* Parse exactly one datum (ignoring surrounding whitespace/comments).
-     Raises LispError on malformed or trailing input. *)
+     Raises LispError on structurally malformed or trailing input (e.g. an
+     unterminated list or an unexpected ')'). A token that merely fails to
+     parse as a number (e.g. a lone '-'/'+', "-a", "5x") is read as a symbol,
+     not an error; numeric parsing is total and never raises Subscript/Option. *)
   val read : string -> value
 
   (* Parse a sequence of data (a whole program). *)

@@ -109,10 +109,20 @@ struct
                      then String.extract (tok, 1, NONE) else tok
       in body <> "" andalso CharVector.all Char.isDigit body end
 
+  (* Handle a leading-'-' all-digit token (e.g. "-123"). Total: a too-short
+     token, a non-digit body, or a body IntInf cannot parse falls through to
+     NONE, which makes atomOf read the token as a symbol (the reader's
+     documented fallback for a malformed atom). No unguarded String.extract and
+     no valOf on the parse path. *)
   and parseDash tok =
       if String.size tok > 1 andalso String.sub (tok, 0) = #"-"
-         andalso CharVector.all Char.isDigit (String.extract (tok, 1, NONE))
-      then SOME (IntInf.~ (valOf (IntInf.fromString (String.extract (tok, 1, NONE)))))
+      then let val body = String.extract (tok, 1, NONE)  (* safe: size > 1 *)
+           in if body <> "" andalso CharVector.all Char.isDigit body
+              then (case IntInf.fromString body of
+                        SOME n => SOME (IntInf.~ n)
+                      | NONE => NONE)
+              else NONE
+           end
       else NONE
 
   fun read s =
