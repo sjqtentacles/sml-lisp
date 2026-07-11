@@ -102,6 +102,32 @@ val s   = Lisp.print r                 (* "3" *)
 - `run : string -> string`     read + eval a program, return last result
 - `exception LispError of string`
 
+## Example
+
+`make example` builds and runs [`examples/demo.sml`](examples/demo.sml), which
+runs a few small Scheme programs (bignum arithmetic, a recursive `define`,
+list operations), round-trips a literal through `read`/`print`, and drives
+`eval` directly against a shared `baseEnv` (output is byte-identical under
+MLton and Poly/ML):
+
+```
+sml-lisp demo
+arithmetic:
+  (+ 1 2 3)               = 6
+  (* (+ 1 2) (- 10 4))    = 18
+define + recursion:
+  factorial 10            = 3628800
+list operations:
+  (list 1 2 3)            = (1 2 3)
+  (car (cdr '(a b c)))    = b
+read/print round trip:
+  '(1 2 3)                 -> (quote (1 2 3))
+  #t                       -> #t
+direct eval against baseEnv:
+  (define pi-ish 3)       = pi-ish
+  (* pi-ish pi-ish)       = 9
+```
+
 ## Project layout
 
 ```
