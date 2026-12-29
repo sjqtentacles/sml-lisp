@@ -162,6 +162,56 @@ fun run () =
                    (readPrints negBigStr = "~" ^ bigStr)
     val () = check "eval 40-digit int round-trips"
                    (evalsTo (bigStr, bigStr))
+
+    (* a LispError, and nothing else, for a bad call *)
+    fun lispError src =
+        (ignore (L.run src); false) handle L.LispError _ => true | _ => false
+
+    (* one-argument - and div; zero divisors *)
+    val () = check "unary minus" (evalsTo ("(- 5)", "~5"))
+    val () = check "unary minus of a negative" (evalsTo ("(- -5)", "5"))
+    val () = check "minus without arguments errors" (lispError "(-)")
+    val () = check "one-argument div errors" (lispError "(div 5)")
+    val () = check "div folds left" (evalsTo ("(div 100 5 2)", "10"))
+    val () = check "div by zero errors" (lispError "(div 1 0)")
+    val () = check "div by a later zero errors" (lispError "(div 8 2 0)")
+    val () = check "mod by zero errors" (lispError "(mod 1 0)")
+    val () = check "mod" (evalsTo ("(mod 7 2)", "1"))
+
+    (* dotted pairs *)
+    fun prints src = L.print (L.read src) handle L.LispError _ => "<<LispError>>"
+    fun rejects src = (ignore (L.read src); false) handle L.LispError _ => true
+    val () = check "cdr of a dotted pair" (evalsTo ("(cdr '(1 . 2))", "2"))
+    val () = check "dotted pair reads as Cons"
+                   (case L.read (L.print (L.Cons (L.Int 1, L.Int 2))) of
+                        L.Cons (L.Int a, L.Int b) => a = 1 andalso b = 2
+                      | _ => false)
+    val () = check "improper list" (prints "(a b . c)" = "(a b . c)")
+    val () = check "dotted tail that is a list" (prints "(a . (b c))" = "(a b c)")
+    val () = check "dotted tail that is ()" (prints "(a . ())" = "(a)")
+    val () = check "( . a) is rejected" (rejects "( . a)")
+    val () = check "(a .) is rejected" (rejects "(a .)")
+    val () = check "(a . b c) is rejected" (rejects "(a . b c)")
+    val () = check "(a . . b) is rejected" (rejects "(a . . b)")
+    val () = check "(a . b is rejected" (rejects "(a . b")
+    val () = check "lone . is rejected" (rejects ".")
+    val () = check "a dot inside a token is part of it"
+                   (prints "(1 .5 ... a.b)" = "(1 .5 ... a.b)")
+
+    (* printed strings read back *)
+    fun strRoundTrips s =
+        (case L.read (L.print (L.Str s)) of L.Str s' => s' = s | _ => false)
+        handle L.LispError _ => false
+    val () = check "print escapes a quote" (L.print (L.Str "a\"b") = "\"a\\\"b\"")
+    val () = check "print escapes newline and tab"
+                   (L.print (L.Str "a\nb\t") = "\"a\\nb\\t\"")
+    val () = check "string round-trips"
+                   (List.all strRoundTrips ["", "plain", "a\"b", "\\", "a\\", "\\n", "x\ny\tz"])
+
+    (* a cond clause without a body yields its test value *)
+    val () = check "cond clause without body" (evalsTo ("(cond (5))", "5"))
+    val () = check "cond clause without body, false test"
+                   (evalsTo ("(cond (#f) ((+ 1 2)) (else 9))", "3"))
   in
     Harness.run ()
   end

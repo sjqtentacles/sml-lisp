@@ -32,7 +32,8 @@ sig
 
   (* Parse exactly one datum (ignoring surrounding whitespace/comments).
      Raises LispError on structurally malformed or trailing input (e.g. an
-     unterminated list or an unexpected ')'). A token that merely fails to
+     unterminated list, an unexpected ')' or a misplaced '.'). `(a . b)` reads
+     as `Cons (a, b)`. A token that merely fails to
      parse as a number (e.g. a lone '-'/'+', "-a", "5x") is read as a symbol,
      not an error; numeric parsing is total and never raises Subscript/Option. *)
   val read : string -> value
@@ -40,7 +41,8 @@ sig
   (* Parse a sequence of data (a whole program). *)
   val readAll : string -> value list
 
-  (* Render a value back to its textual s-expression form. *)
+  (* Render a value back to its textual s-expression form. Strings are quoted
+     and escaped, so `read` gives them back. *)
   val print : value -> string
 
   (* A fresh global environment with the standard primitives bound. *)
