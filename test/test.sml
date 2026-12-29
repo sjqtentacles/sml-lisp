@@ -35,8 +35,8 @@ fun run () =
   let
     (* reader / printer round-trips *)
     val () = check "read int" (L.print (L.read "42") = "42")
-    val () = check "read negative ~" (L.print (L.read "~7") = "~7")
-    val () = check "read negative -" (L.print (L.read "-7") = "~7")
+    val () = check "read negative ~" (L.print (L.read "~7") = "-7")
+    val () = check "read negative -" (L.print (L.read "-7") = "-7")
     val () = check "read symbol" (L.print (L.read "foo") = "foo")
     val () = check "read list" (L.print (L.read "(1 2 3)") = "(1 2 3)")
     val () = check "read nested" (L.print (L.read "(a (b c) d)") = "(a (b c) d)")
@@ -143,10 +143,10 @@ fun run () =
     val () = check "read '+' falls back to symbol" (readPrints "+" = "+")
     val () = check "read '-a' falls back to symbol" (readPrints "-a" = "-a")
     val () = check "read '-12x' falls back to symbol" (readPrints "-12x" = "-12x")
-    val () = check "read '+5' falls back to symbol" (readPrints "+5" = "+5")
+    val () = check "read '+5' is an integer" (readPrints "+5" = "5")
     val () = check "read '5x' falls back to symbol" (readPrints "5x" = "5x")
     (* valid negatives still read as integers (behavior unchanged) *)
-    val () = check "read '-123' still reads as integer" (readPrints "-123" = "~123")
+    val () = check "read '-123' still reads as integer" (readPrints "-123" = "-123")
 
     (* arbitrary precision: a 40-digit literal reads losslessly as the exact
        IntInf value (locks in unbounded integers; must never overflow) *)
@@ -159,7 +159,7 @@ fun run () =
                         L.Int n => n = valOf (IntInf.fromString bigStr)
                       | _ => false)
     val () = check "read negative 40-digit int is lossless"
-                   (readPrints negBigStr = "~" ^ bigStr)
+                   (readPrints negBigStr = negBigStr)
     val () = check "eval 40-digit int round-trips"
                    (evalsTo (bigStr, bigStr))
 
@@ -168,7 +168,7 @@ fun run () =
         (ignore (L.run src); false) handle L.LispError _ => true | _ => false
 
     (* one-argument - and div; zero divisors *)
-    val () = check "unary minus" (evalsTo ("(- 5)", "~5"))
+    val () = check "unary minus" (evalsTo ("(- 5)", "-5"))
     val () = check "unary minus of a negative" (evalsTo ("(- -5)", "5"))
     val () = check "minus without arguments errors" (lispError "(-)")
     val () = check "one-argument div errors" (lispError "(div 5)")
@@ -183,8 +183,8 @@ fun run () =
     fun rejects src = (ignore (L.read src); false) handle L.LispError _ => true
     val () = check "cdr of a dotted pair" (evalsTo ("(cdr '(1 . 2))", "2"))
     val () = check "dotted pair reads as Cons"
-                   (case L.read (L.print (L.Cons (L.Int 1, L.Int 2))) of
-                        L.Cons (L.Int a, L.Int b) => a = 1 andalso b = 2
+                   (case L.read (L.print (L.cons (L.Int 1, L.Int 2))) of
+                        L.Cons (ref (L.Int a), ref (L.Int b)) => a = 1 andalso b = 2
                       | _ => false)
     val () = check "improper list" (prints "(a b . c)" = "(a b . c)")
     val () = check "dotted tail that is a list" (prints "(a . (b c))" = "(a b c)")
@@ -212,6 +212,55 @@ fun run () =
     val () = check "cond clause without body" (evalsTo ("(cond (5))", "5"))
     val () = check "cond clause without body, false test"
                    (evalsTo ("(cond (#f) ((+ 1 2)) (else 9))", "3"))
+
+    (* signs *)
+    val () = check "negative result" (evalsTo ("(- 3 10)", "-7"))
+    val () = check "negative inside a list" (evalsTo ("(list -1 (- 2) '(3 . -4))", "(-1 -2 (3 . -4))"))
+    val () = check "+5 evaluates" (evalsTo ("(+ +5 1)", "6"))
+    val () = check "-0 is 0" (prints "-0" = "0")
+    val () = check "signs alone or doubled are symbols"
+                   (prints "(+ - ~ +- -+5 ~-5 +5x)" = "(+ - ~ +- -+5 ~-5 +5x)")
+    val () = check "a symbol keeps its ~" (prints "a~b" = "a~b")
+
+    (* eq? on pairs and procedures *)
+    val () = check "eq? of a pair with itself"
+                   (evalsTo ("(let ((x (list 1))) (eq? x x))", "#t"))
+    val () = check "eq? through car"
+                   (evalsTo ("(let ((x (list 1))) (eq? x (car (list x 2))))", "#t"))
+    val () = check "eq? of a quoted constant with itself"
+                   (evalsTo ("(define x '(1 2)) (eq? x x)", "#t"))
+    val () = check "eq? of equal but separate pairs"
+                   (evalsTo ("(eq? (list 1) (list 1))", "#f"))
+    val () = check "eq? of a pair and its cdr"
+                   (evalsTo ("(let ((x (list 1 1))) (eq? x (cdr x)))", "#f"))
+    val () = check "eq? of a primitive with itself" (evalsTo ("(eq? car car)", "#t"))
+    val () = check "eq? of two primitives" (evalsTo ("(eq? car cdr)", "#f"))
+    val () = check "eq? of a closure with itself"
+                   (evalsTo ("(let ((p (lambda (x) (+ x 1)))) (eq? p p))", "#t"))
+    val () = check "eq? of different closures"
+                   (evalsTo ("(eq? (lambda (x) 1) (lambda (x) 2))", "#f"))
+    val () = check "eq? of one lambda closed over different variables"
+                   (evalsTo ("(define (adder n) (lambda (x) (+ x n))) (eq? (adder 1) (adder 2))",
+                             "#f"))
+    val () = check "eq? of a pair and a procedure" (evalsTo ("(eq? (list 1) car)", "#f"))
+
+    (* local variables hide special forms *)
+    val () = check "parameter named and"
+                   (evalsTo ("(define (f and a b) (and a b)) (f + 1 2)", "3"))
+    val () = check "let-bound if"
+                   (evalsTo ("(let ((if list)) (if 1 2 3))", "(1 2 3)"))
+    val () = check "closure sees the hidden keyword"
+                   (evalsTo ("(((lambda (or) (lambda (x) (or x))) -) 4)", "-4"))
+    val () = check "the keyword is back outside the binding"
+                   (evalsTo ("(let ((if list)) 0) (if #t 1 2)", "1"))
+    val () = check "global define of a keyword"
+                   (evalsTo ("(define begin list) (begin 1 2)", "(1 2)"))
+    val () = check "else hidden by a variable"
+                   (evalsTo ("(let ((else #f)) (cond (else 1) (#t 2)))", "2"))
+    val () = check "malformed special forms error"
+                   (List.all lispError ["(quote)", "(if)", "(if 1)", "(if #f 1 2 3)", "(lambda)",
+                                        "(define)", "(define x)", "(let)", "(let ((x)) 1)",
+                                        "(letrec ((1 2)) 1)", "(and . 1)"])
   in
     Harness.run ()
   end

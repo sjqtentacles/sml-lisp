@@ -20,7 +20,7 @@ sig
     | Str of string
     | Sym of string
     | Nil                       (* the empty list '() *)
-    | Cons of value * value
+    | Cons of value ref * value ref  (* a pair; the refs give it an identity *)
     | Closure of string list * value list * env  (* params, body, captured env *)
     | Prim of string * (value list -> value)
 
@@ -33,7 +33,8 @@ sig
   (* Parse exactly one datum (ignoring surrounding whitespace/comments).
      Raises LispError on structurally malformed or trailing input (e.g. an
      unterminated list, an unexpected ')' or a misplaced '.'). `(a . b)` reads
-     as `Cons (a, b)`. A token that merely fails to
+     as `Cons (ref a, ref b)`. An integer may have a sign '-' or '+', or SML's
+     '~'. A token that merely fails to
      parse as a number (e.g. a lone '-'/'+', "-a", "5x") is read as a symbol,
      not an error; numeric parsing is total and never raises Subscript/Option. *)
   val read : string -> value
@@ -41,14 +42,20 @@ sig
   (* Parse a sequence of data (a whole program). *)
   val readAll : string -> value list
 
-  (* Render a value back to its textual s-expression form. Strings are quoted
+  (* Render a value back to its textual s-expression form. Negative integers
+     print with '-'. Strings are quoted
      and escaped, so `read` gives them back. *)
   val print : value -> string
 
-  (* A fresh global environment with the standard primitives bound. *)
+  (* A new pair. *)
+  val cons : value * value -> value
+
+  (* A fresh global environment with the standard primitives bound. `eq?`
+     compares pairs by identity and `Prim` values by name. *)
   val baseEnv : unit -> env
 
-  (* Evaluate a datum in an environment. Tail calls use constant stack. *)
+  (* Evaluate a datum in an environment. Tail calls use constant stack. A
+     variable named like a special form hides it. *)
   val eval : value * env -> value
 
   (* Read + evaluate a whole program; return the printed last result
