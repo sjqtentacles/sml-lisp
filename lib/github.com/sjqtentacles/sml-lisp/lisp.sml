@@ -49,6 +49,11 @@ struct
               else i
            end
 
+  (* is the token at i a lone "."? *)
+  fun isDot (s, i) =
+      String.sub (s, i) = #"."
+      andalso (i + 1 >= String.size s orelse isDelim (String.sub (s, i + 1)))
+
   (* parse one datum starting at index i (after caller's skipWs);
      returns (value, nextIndex) *)
   fun parseDatum (s, i) =
@@ -61,6 +66,7 @@ struct
             let val (v, j) = parseDatum (s, skipWs (s, i + 1))
             in (Cons (Sym "quote", Cons (v, Nil)), j) end
           else if c = #"\"" then parseString (s, i + 1, [])
+          else if isDot (s, i) then raise LispError "unexpected ."
           else parseAtom (s, i)
         end
 
@@ -69,6 +75,13 @@ struct
         if i >= String.size s then raise LispError "unterminated list"
         else if String.sub (s, i) = #")"
         then (List.foldr (fn (x, r) => Cons (x, r)) Nil (List.rev acc), i + 1)
+        else if isDot (s, i) andalso not (List.null acc) then
+          (* dotted tail: exactly one datum, then the closing paren *)
+          let val (tl, j) = parseDatum (s, skipWs (s, i + 1))
+              val j = skipWs (s, j)
+          in if j < String.size s andalso String.sub (s, j) = #")"
+             then (List.foldl (fn (x, r) => Cons (x, r)) tl acc, j + 1)
+             else raise LispError "expected ) after dotted tail" end
         else let val (v, j) = parseDatum (s, i)
              in parseList (s, j, v :: acc) end
       end
@@ -143,12 +156,17 @@ struct
 
   (* ---------------------------------------------------------------- printer *)
 
+  (* the inverse of the escapes parseString accepts *)
+  fun escape c =
+      case c of #"\"" => "\\\"" | #"\\" => "\\\\"
+              | #"\n" => "\\n" | #"\t" => "\\t" | _ => String.str c
+
   fun print v =
       case v of
           Int n => IntInf.toString n
         | Bool true => "#t"
         | Bool false => "#f"
-        | Str s => "\"" ^ s ^ "\""
+        | Str s => "\"" ^ String.translate escape s ^ "\""
         | Sym s => s
         | Nil => "()"
         | Cons _ => "(" ^ printList v ^ ")"
@@ -273,10 +291,12 @@ struct
               (case clause of
                    Cons (Sym "else", body) => loopSeq (toList body, n)
                  | Cons (test, body) =>
-                     if isTruthy (loop (test, n))
-                     then (case toList body of [] => Bool true
-                                             | b => loopSeq (b, n))
-                     else evalCond (rest, n)
+                     let val v = loop (test, n)
+                     in if isTruthy v
+                        then (case toList body of [] => v
+                                                | b => loopSeq (b, n))
+                        else evalCond (rest, n)
+                     end
                  | _ => raise LispError "malformed cond clause")
 
         and evalAnd ([], _) = Bool true
@@ -300,16 +320,18 @@ struct
 
   fun foldInts f init args = List.foldl (fn (v, acc) => f (acc, wantInt v)) init args
 
-  fun arith name f identityOpt args =
+  (* left fold over the arguments; `unary` is the one-argument case, if any *)
+  fun arith name f unary args =
       case args of
-          [] => (case identityOpt of SOME i => Int i
-                                   | NONE => raise LispError (name ^ ": needs args"))
-        | [x] => (case identityOpt of
-                      (* unary minus / div behaviour *)
-                      SOME i => Int (f (i, wantInt x))
-                    | NONE => Int (wantInt x))
+          [] => raise LispError (name ^ ": needs args")
+        | [x] => (case unary of
+                      SOME g => Int (g (wantInt x))
+                    | NONE => raise LispError (name ^ ": needs at least 2 args"))
         | x :: rest => Int (List.foldl (fn (v, acc) => f (acc, wantInt v))
                                        (wantInt x) rest)
+
+  fun divBy name f (a, b) =
+      if b = 0 then raise LispError (name ^ ": division by zero") else f (a, b)
 
   fun cmpChain f args =
       let fun go (a :: (rest as b :: _)) =
@@ -323,9 +345,9 @@ struct
         val frame =
           [ p "+" (fn args => Int (foldInts (op +) 0 args)),
             p "*" (fn args => Int (foldInts (op * ) 1 args)),
-            p "-" (arith "-" (op -) NONE),
-            p "div" (arith "div" (fn (a,b) => IntInf.div (a,b)) NONE),
-            p "mod" (fn [a,b] => Int (IntInf.mod (wantInt a, wantInt b))
+            p "-" (arith "-" (op -) (SOME IntInf.~)),
+            p "div" (arith "div" (divBy "div" IntInf.div) NONE),
+            p "mod" (fn [a,b] => Int (divBy "mod" IntInf.mod (wantInt a, wantInt b))
                       | _ => raise LispError "mod: 2 args"),
             p "=" (cmpChain (op =)),
             p "<" (cmpChain (op <)),
