@@ -18,13 +18,15 @@ struct
     | Str of string
     | Sym of string
     | Nil
-    | Cons of value * value
+    | Cons of value ref * value ref
     | Closure of string list * value list * env
     | Prim of string * (value list -> value)
 
   and env = Env of (string * value ref) list ref list
 
   exception LispError of string
+
+  fun cons (a, d) = Cons (ref a, ref d)
 
   (* ---------------------------------------------------------------- reader *)
 
@@ -64,7 +66,7 @@ struct
           else if c = #")" then raise LispError "unexpected )"
           else if c = #"'" then
             let val (v, j) = parseDatum (s, skipWs (s, i + 1))
-            in (Cons (Sym "quote", Cons (v, Nil)), j) end
+            in (cons (Sym "quote", cons (v, Nil)), j) end
           else if c = #"\"" then parseString (s, i + 1, [])
           else if isDot (s, i) then raise LispError "unexpected ."
           else parseAtom (s, i)
@@ -74,13 +76,13 @@ struct
       let val i = skipWs (s, i) in
         if i >= String.size s then raise LispError "unterminated list"
         else if String.sub (s, i) = #")"
-        then (List.foldr (fn (x, r) => Cons (x, r)) Nil (List.rev acc), i + 1)
+        then (List.foldl cons Nil acc, i + 1)
         else if isDot (s, i) andalso not (List.null acc) then
           (* dotted tail: exactly one datum, then the closing paren *)
           let val (tl, j) = parseDatum (s, skipWs (s, i + 1))
               val j = skipWs (s, j)
           in if j < String.size s andalso String.sub (s, j) = #")"
-             then (List.foldl (fn (x, r) => Cons (x, r)) tl acc, j + 1)
+             then (List.foldl cons tl acc, j + 1)
              else raise LispError "expected ) after dotted tail" end
         else let val (v, j) = parseDatum (s, i)
              in parseList (s, j, v :: acc) end
@@ -108,35 +110,23 @@ struct
   and atomOf tok =
       if tok = "#t" then Bool true
       else if tok = "#f" then Bool false
-      else case IntInf.fromString tok of
-               (* IntInf.fromString accepts a leading ~; also accept '-' *)
-               SOME n =>
-                 (* reject things like "1a" that fromString would truncate *)
-                 if validInt tok then Int n else Sym tok
-             | NONE =>
-                 (case parseDash tok of SOME n => Int n | NONE => Sym tok)
+      else case intOf tok of SOME n => Int n | NONE => Sym tok
 
-  and validInt tok =
-      let val body = if String.size tok > 0 andalso
-                        (String.sub (tok,0) = #"~" orelse String.sub (tok,0) = #"-")
-                     then String.extract (tok, 1, NONE) else tok
-      in body <> "" andalso CharVector.all Char.isDigit body end
-
-  (* Handle a leading-'-' all-digit token (e.g. "-123"). Total: a too-short
-     token, a non-digit body, or a body IntInf cannot parse falls through to
-     NONE, which makes atomOf read the token as a symbol (the reader's
-     documented fallback for a malformed atom). No unguarded String.extract and
-     no valOf on the parse path. *)
-  and parseDash tok =
-      if String.size tok > 1 andalso String.sub (tok, 0) = #"-"
-      then let val body = String.extract (tok, 1, NONE)  (* safe: size > 1 *)
-           in if body <> "" andalso CharVector.all Char.isDigit body
-              then (case IntInf.fromString body of
-                        SOME n => SOME (IntInf.~ n)
-                      | NONE => NONE)
-              else NONE
-           end
-      else NONE
+  (* An optional sign ('-', '+', or SML's '~') and digits. Total: any other
+     token, such as a lone '-', "-a" or "5x", gives NONE and so reads as a
+     symbol (the reader's documented fallback for a malformed atom). *)
+  and intOf tok =
+      let
+        val sign = if tok = "" then #" " else String.sub (tok, 0)
+        val signed = Char.contains "-+~" sign
+        val body = if signed then String.extract (tok, 1, NONE) else tok
+        val negate = signed andalso sign <> #"+"
+      in
+        if body <> "" andalso CharVector.all Char.isDigit body
+        then Option.map (fn n => if negate then IntInf.~ n else n)
+                        (IntInf.fromString body)
+        else NONE
+      end
 
   fun read s =
       let val i = skipWs (s, 0)
@@ -163,7 +153,7 @@ struct
 
   fun print v =
       case v of
-          Int n => IntInf.toString n
+          Int n => String.map (fn #"~" => #"-" | c => c) (IntInf.toString n)
         | Bool true => "#t"
         | Bool false => "#f"
         | Str s => "\"" ^ String.translate escape s ^ "\""
@@ -175,9 +165,9 @@ struct
 
   and printList v =
       case v of
-          Cons (h, Nil) => print h
-        | Cons (h, (t as Cons _)) => print h ^ " " ^ printList t
-        | Cons (h, t) => print h ^ " . " ^ print t
+          Cons (ref h, ref Nil) => print h
+        | Cons (ref h, ref (t as Cons _)) => print h ^ " " ^ printList t
+        | Cons (ref h, ref t) => print h ^ " . " ^ print t
         | _ => print v
 
   (* ---------------------------------------------------------------- env *)
@@ -187,6 +177,10 @@ struct
         (case List.find (fn (k, _) => k = name) (! frame) of
             SOME (_, r) => r
           | NONE => lookup (Env rest) name)
+
+  fun isBound (Env frames : env) name =
+      List.exists (fn frame => List.exists (fn (k, _) => k = name) (! frame))
+                  frames
 
   fun define (Env env : env) name v =
       case env of
@@ -202,7 +196,7 @@ struct
   (* ---------------------------------------------------------------- helpers *)
 
   fun toList Nil = []
-    | toList (Cons (h, t)) = h :: toList t
+    | toList (Cons (ref h, ref t)) = h :: toList t
     | toList _ = raise LispError "improper list where list expected"
 
   fun isTruthy (Bool false) = false
@@ -212,6 +206,17 @@ struct
     | symName _ = raise LispError "expected symbol"
 
   (* ---------------------------------------------------------------- eval *)
+
+  (* the names with their own evaluation rule, unless a variable hides them *)
+  fun isKeyword s =
+      case s of
+          "quote" => true | "if" => true | "cond" => true | "and" => true
+        | "or" => true | "begin" => true | "lambda" => true | "define" => true
+        | "let" => true | "letrec" => true | _ => false
+
+  (* (name expr) in a let or letrec *)
+  fun binding _ (Cons (ref (Sym k), ref (Cons (ref v, ref Nil)))) = (k, v)
+    | binding form _ = raise LispError ("malformed " ^ form ^ " binding")
 
   fun eval (expr, env) =
       let
@@ -225,78 +230,82 @@ struct
               | Closure _ => e
               | Prim _ => e
               | Sym s => ! (lookup n s)
-              | Cons (Sym "quote", Cons (x, Nil)) => x
-              | Cons (Sym "if", Cons (c, Cons (th, els))) =>
+              | Cons (ref (f as Sym s), ref args) =>
+                  if isKeyword s andalso not (isBound n s)
+                  then special (s, toList args, n)
+                  else call (f, args, n)
+              | Cons (ref f, ref args) => call (f, args, n)
+
+        and special form =
+            case form of
+                ("quote", [x], _) => x
+              | ("if", c :: th :: els, n) =>
                   if isTruthy (loop (c, n))
                   then loop (th, n)
-                  else (case els of Cons (e2, Nil) => loop (e2, n)
-                                  | Nil => Bool false
+                  else (case els of [e2] => loop (e2, n)
+                                  | [] => Bool false
                                   | _ => raise LispError "malformed if")
-              | Cons (Sym "cond", clauses) => evalCond (toList clauses, n)
-              | Cons (Sym "and", args) => evalAnd (toList args, n)
-              | Cons (Sym "or", args) => evalOr (toList args, n)
-              | Cons (Sym "begin", body) => evalSeq (toList body, n)
-              | Cons (Sym "quote", _) => raise LispError "malformed quote"
-              | Cons (Sym "lambda", Cons (params, body)) =>
-                  Closure (map symName (toList params), toList body, n)
-              | Cons (Sym "define", Cons (Sym name, Cons (rhs, Nil))) =>
+              | ("cond", clauses, n) => evalCond (clauses, n)
+              | ("and", args, n) => evalAnd (args, n)
+              | ("or", args, n) => evalOr (args, n)
+              | ("begin", body, n) => loopSeq (body, n)
+              | ("lambda", params :: body, n) =>
+                  Closure (map symName (toList params), body, n)
+              | ("define", [Sym name, rhs], n) =>
                   (define n name (loop (rhs, n)); Sym name)
-              | Cons (Sym "define", Cons (Cons (Sym name, params), body)) =>
+              | ("define", Cons (ref (Sym name), ref params) :: body, n) =>
                   (* (define (f a b) body...) sugar *)
-                  (define n name
-                     (Closure (map symName (toList params), toList body, n));
+                  (define n name (Closure (map symName (toList params), body, n));
                    Sym name)
-              | Cons (Sym "let", Cons (binds, body)) =>
-                  let val bs = map (fn Cons (Sym k, Cons (v, Nil)) =>
-                                       (k, loop (v, n))
-                                     | _ => raise LispError "malformed let binding")
+              | ("let", binds :: body, n) =>
+                  let val bs = map (fn b => let val (k, v) = binding "let" b
+                                            in (k, loop (v, n)) end)
                                    (toList binds)
-                      val n' = pushFrame n bs
-                  in evalSeqIn (toList body, n') end
-              | Cons (Sym "letrec", Cons (binds, body)) =>
-                  let val parsed = map (fn Cons (Sym k, Cons (v, Nil)) => (k, v)
-                                         | _ => raise LispError "malformed letrec binding")
-                                       (toList binds)
+                  in loopSeq (body, pushFrame n bs) end
+              | ("letrec", binds :: body, n) =>
+                  let val parsed = map (binding "letrec") (toList binds)
                       val n' = pushFrame n (map (fn (k, _) => (k, Bool false)) parsed)
                       val () = app (fn (k, rhs) => define n' k (loop (rhs, n'))) parsed
-                  in evalSeqIn (toList body, n') end
-              | Cons (f, args) =>
-                  let val fv = loop (f, n)
-                      val argvs = map (fn a => loop (a, n)) (toList args)
-                  in case fv of
-                         Prim (_, g) => g argvs
-                       | Closure (params, body, cenv) =>
-                           if length params <> length argvs
-                           then raise LispError "arity mismatch"
-                           else
-                             let val n' = pushFrame cenv (ListPair.zip (params, argvs))
-                             in (* tail-call the body in the new frame *)
-                                case body of
-                                    [] => raise LispError "empty lambda body"
-                                  | _ => loopSeq (body, n')
-                             end
-                       | _ => raise LispError "attempt to call a non-function"
-                  end
+                  in loopSeq (body, n') end
+              | (name, _, _) => raise LispError ("malformed " ^ name)
+
+        and call (f, args, n) =
+            let val fv = loop (f, n)
+                val argvs = map (fn a => loop (a, n)) (toList args)
+            in case fv of
+                   Prim (_, g) => g argvs
+                 | Closure (params, body, cenv) =>
+                     if length params <> length argvs
+                     then raise LispError "arity mismatch"
+                     else
+                       let val n' = pushFrame cenv (ListPair.zip (params, argvs))
+                       in (* tail-call the body in the new frame *)
+                          case body of
+                              [] => raise LispError "empty lambda body"
+                            | _ => loopSeq (body, n')
+                       end
+                 | _ => raise LispError "attempt to call a non-function"
+            end
 
         (* evaluate a sequence, all but last for effect; last in tail position *)
         and loopSeq ([x], n) = loop (x, n)
           | loopSeq (x :: rest, n) = (loop (x, n); loopSeq (rest, n))
           | loopSeq ([], _) = Bool false
 
-        and evalSeq (xs, n) = loopSeq (xs, n)
-        and evalSeqIn (xs, n) = loopSeq (xs, n)
-
         and evalCond ([], _) = Bool false
           | evalCond (clause :: rest, n) =
               (case clause of
-                   Cons (Sym "else", body) => loopSeq (toList body, n)
-                 | Cons (test, body) =>
-                     let val v = loop (test, n)
-                     in if isTruthy v
-                        then (case toList body of [] => v
-                                                | b => loopSeq (b, n))
-                        else evalCond (rest, n)
-                     end
+                   Cons (ref test, ref body) =>
+                     if (case test of Sym "else" => not (isBound n "else")
+                                    | _ => false)
+                     then loopSeq (toList body, n)
+                     else
+                       let val v = loop (test, n)
+                       in if isTruthy v
+                          then (case toList body of [] => v
+                                                  | b => loopSeq (b, n))
+                          else evalCond (rest, n)
+                       end
                  | _ => raise LispError "malformed cond clause")
 
         and evalAnd ([], _) = Bool true
@@ -354,14 +363,14 @@ struct
             p ">" (cmpChain (op >)),
             p "<=" (cmpChain (op <=)),
             p ">=" (cmpChain (op >=)),
-            p "cons" (fn [a,b] => Cons (a,b) | _ => raise LispError "cons: 2 args"),
-            p "car" (fn [Cons (a,_)] => a | _ => raise LispError "car: pair"),
-            p "cdr" (fn [Cons (_,d)] => d | _ => raise LispError "cdr: pair"),
+            p "cons" (fn [a,b] => cons (a,b) | _ => raise LispError "cons: 2 args"),
+            p "car" (fn [Cons (a,_)] => ! a | _ => raise LispError "car: pair"),
+            p "cdr" (fn [Cons (_,d)] => ! d | _ => raise LispError "cdr: pair"),
             p "null?" (fn [Nil] => Bool true | [_] => Bool false
                         | _ => raise LispError "null?: 1 arg"),
             p "pair?" (fn [Cons _] => Bool true | [_] => Bool false
                         | _ => raise LispError "pair?: 1 arg"),
-            p "list" (fn args => List.foldr Cons Nil args),
+            p "list" (fn args => List.foldr cons Nil args),
             p "not" (fn [v] => Bool (not (isTruthy v)) | _ => raise LispError "not: 1 arg"),
             p "eq?" (fn [a,b] => Bool (eqVal (a,b)) | _ => raise LispError "eq?: 2 args") ]
       in Env [ref frame] end
@@ -371,6 +380,14 @@ struct
     | eqVal (Str a, Str b) = a = b
     | eqVal (Sym a, Sym b) = a = b
     | eqVal (Nil, Nil) = true
+    | eqVal (Cons (a, _), Cons (b, _)) = a = b      (* the same cell *)
+    | eqVal (Prim (a, _), Prim (b, _)) = a = b
+      (* The same lambda expression closed over the same frames: such closures
+         behave alike, and R7RS lets eq? identify those. *)
+    | eqVal (Closure (ps, body, Env fs), Closure (ps', body', Env fs')) =
+        ps = ps' andalso fs = fs'
+        andalso length body = length body'
+        andalso ListPair.all eqVal (body, body')
     | eqVal _ = false
 
   (* ---------------------------------------------------------------- run *)
